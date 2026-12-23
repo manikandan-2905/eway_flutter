@@ -1,0 +1,11 @@
+# Dependencies
+node_modules/
+
+# Environment Variables & Secrets
+.env
+*.env
+.env.*
+
+# Logs & Tests
+*.log
+test*.js
