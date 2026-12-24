@@ -30,4 +30,5 @@ flutter:
   uses-material-design: true
   assets:
     - .env
-    - assets/images/smc_logo.png
+    - assets/images/eway_logo.png
+    - assets/images/normal_logo.png
