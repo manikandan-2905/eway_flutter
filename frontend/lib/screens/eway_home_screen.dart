@@ -633,20 +633,15 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
             InkWell(
               onTap: _openServerSettings,
               borderRadius: BorderRadius.circular(14),
-              child: Container(
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.asset(
-                    'assets/images/smc_logo.png',
-                    width: 40,
-                    height: 40,
-                    fit: BoxFit.cover,
-                  ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(13),
+                child: Image.asset(
+                  isEway
+                      ? 'assets/images/eway_logo.png'
+                      : 'assets/images/normal_logo.png',
+                  width: 44,
+                  height: 44,
+                  fit: BoxFit.cover,
                 ),
               ),
             ),
