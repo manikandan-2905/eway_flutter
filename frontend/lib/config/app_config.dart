@@ -6,6 +6,7 @@ class CompanyInfo {
   final String gstin;
   final String phone;
   final String address;
+  final String dispatchPlace;
   final String pincode;
   final int stateCode;
 
@@ -15,6 +16,7 @@ class CompanyInfo {
     required this.gstin,
     required this.phone,
     required this.address,
+    required this.dispatchPlace,
     required this.pincode,
     required this.stateCode,
   });
@@ -73,6 +75,11 @@ class AppConfig {
     return cleaned.startsWith('/') ? cleaned : '/$cleaned';
   }
 
+  static String get appApiKey {
+    const defineKey = String.fromEnvironment('APP_API_KEY');
+    return _env('APP_API_KEY', dartDefine: defineKey);
+  }
+
   static CompanyInfo get companyInfo => CompanyInfo(
         name: _env('COMPANY_NAME',
             dartDefine: const String.fromEnvironment('COMPANY_NAME')),
@@ -84,13 +91,15 @@ class AppConfig {
             dartDefine: const String.fromEnvironment('COMPANY_PHONE')),
         address: _env('COMPANY_ADDRESS',
             dartDefine: const String.fromEnvironment('COMPANY_ADDRESS')),
+        dispatchPlace: _env('COMPANY_PLACE',
+            dartDefine: const String.fromEnvironment('COMPANY_PLACE')),
         pincode: _env('COMPANY_PINCODE',
             dartDefine: const String.fromEnvironment('COMPANY_PINCODE')),
         stateCode: int.tryParse(_env('COMPANY_STATE_CODE')) ?? 33,
       );
 
-  static const Map<String, ProductTypeConfig> productTypes = {
-    'POWDER': ProductTypeConfig(
+  static Map<String, ProductTypeConfig> productTypes = {
+    'POWDER': const ProductTypeConfig(
       key: 'POWDER',
       label: 'Dolomite Powder',
       cgst: 2.5,
@@ -98,7 +107,7 @@ class AppConfig {
       defaultHsn: '2507',
       tariffCode: 'EB-MN-2507',
     ),
-    'BRICKS': ProductTypeConfig(
+    'BRICKS': const ProductTypeConfig(
       key: 'BRICKS',
       label: 'Bricks',
       cgst: 9.0,
@@ -108,8 +117,8 @@ class AppConfig {
     ),
   };
 
-  static const Map<String, List<ProductVariety>> productVarieties = {
-    'POWDER': [
+  static Map<String, List<ProductVariety>> productVarieties = {
+    'POWDER': const [
       ProductVariety(
         name: 'Dolomite 80 Mesh',
         hsn: '2507',
@@ -129,7 +138,7 @@ class AppConfig {
         unit: 'TON',
       ),
     ],
-    'BRICKS': [
+    'BRICKS': const [
       ProductVariety(
         name: '1 Feet Brick',
         hsn: '6815',
@@ -144,6 +153,48 @@ class AppConfig {
       ),
     ],
   };
+
+  static void updateCatalogFromBackend(Map<String, dynamic> data) {
+    final rawTypes = data['productTypes'];
+    final rawVarieties = data['productVarieties'];
+
+    if (rawTypes is Map) {
+      final parsedTypes = <String, ProductTypeConfig>{};
+      rawTypes.forEach((key, val) {
+        if (val is Map) {
+          parsedTypes[key.toString()] = ProductTypeConfig(
+            key: key.toString(),
+            label: (val['label'] ?? key).toString(),
+            cgst: (val['cgst'] as num?)?.toDouble() ?? 2.5,
+            sgst: (val['sgst'] as num?)?.toDouble() ?? 2.5,
+            defaultHsn: (val['defaultHsn'] ?? '2507').toString(),
+            tariffCode: (val['tariffCode'] ?? '').toString(),
+          );
+        }
+      });
+      if (parsedTypes.isNotEmpty) productTypes = parsedTypes;
+    }
+
+    if (rawVarieties is Map) {
+      final parsedVarieties = <String, List<ProductVariety>>{};
+      rawVarieties.forEach((key, val) {
+        if (val is List) {
+          parsedVarieties[key.toString()] = val
+              .whereType<Map>()
+              .map(
+                (v) => ProductVariety(
+                  name: (v['name'] ?? '').toString(),
+                  hsn: (v['hsn'] ?? '2507').toString(),
+                  defaultRate: (v['defaultRate'] ?? '').toString(),
+                  unit: (v['unit'] ?? 'TON').toString(),
+                ),
+              )
+              .toList();
+        }
+      });
+      if (parsedVarieties.isNotEmpty) productVarieties = parsedVarieties;
+    }
+  }
 
   /// Converts DD/MM/YYYY to MM/DD/YYYY to match official NIC Government QR specifications.
   static String formatNicQrDateTime(String? dateStr) {

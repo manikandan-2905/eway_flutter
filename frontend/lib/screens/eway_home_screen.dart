@@ -12,7 +12,9 @@ import '../widgets/glass_widgets.dart';
 import '../widgets/server_settings_dialog.dart';
 
 class EwayHomeScreen extends StatefulWidget {
-  const EwayHomeScreen({super.key});
+  final BillType appBillType;
+
+  const EwayHomeScreen({super.key, this.appBillType = BillType.eway});
 
   @override
   State<EwayHomeScreen> createState() => _EwayHomeScreenState();
@@ -20,7 +22,7 @@ class EwayHomeScreen extends StatefulWidget {
 
 class _EwayHomeScreenState extends State<EwayHomeScreen> {
   int _tabIndex = 0; // 0 = New Bill, 1 = Bill Ledger
-  BillType _billType = BillType.eway;
+  late final BillType _billType;
 
   List<InvoiceRecord> _invoices = [];
   String _serverUrl = '';
@@ -85,6 +87,7 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _billType = widget.appBillType;
     _dateCtrl.text = DateFormat('yyyy-MM-dd').format(DateTime.now());
     final firstVariety = AppConfig.productVarieties['POWDER']!.first;
     _selectedVarietyName = firstVariety.name;
@@ -143,6 +146,26 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
   Future<void> _syncWithServer() async {
     if (_serverUrl.isEmpty) return;
     if (mounted) setState(() => _checkingServer = true);
+
+    // 1. Upload any pending offline-created bills first so none are lost
+    final offlineBills =
+        _invoices.where((e) => e.id.startsWith('offline_')).toList();
+    final remainingOffline = <InvoiceRecord>[];
+
+    for (final bill in offlineBills) {
+      try {
+        await InvoiceApiService.createInvoice(
+          _serverUrl,
+          bill,
+          generateEway: bill.ewbStatus == 'FAILED',
+        );
+      } catch (_) {
+        remainingOffline.add(bill);
+      }
+    }
+
+    // 2. Fetch product catalog & live invoices
+    await InvoiceApiService.fetchProductCatalog(_serverUrl);
     final res = await InvoiceApiService.pingAndFetchInvoices(_serverUrl);
     if (!mounted) return;
     setState(() {
@@ -150,24 +173,21 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
       _serverOnline = res.online;
       _pingLatency = res.latencyMs;
       if (res.online) {
-        _invoices = res.invoices;
+        _invoices = [...remainingOffline, ...res.invoices];
         _invoiceNoCtrl.text =
             BillNumberHelper.nextBillNumber(_invoices, _billType);
       }
     });
     if (res.online) {
-      await SecureStorageService.saveCachedInvoices(res.invoices);
+      await SecureStorageService.saveCachedInvoices(_invoices);
     }
   }
 
-  void _onBillTypeChanged(BillType newType) {
-    if (_billType == newType) return;
-    setState(() {
-      _billType = newType;
-      _fieldErrors.clear();
-      _invoiceNoCtrl.text = BillNumberHelper.nextBillNumber(_invoices, newType);
-    });
-  }
+  List<InvoiceRecord> get _modeInvoices => _invoices
+      .where((inv) => _billType == BillType.eway
+          ? BillNumberHelper.isEwayInvoice(inv)
+          : !BillNumberHelper.isEwayInvoice(inv))
+      .toList();
 
   void _focusField(String fieldKey, FocusNode focusNode, GlobalKey widgetKey, String message) {
     setState(() {
@@ -325,11 +345,20 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
     return true;
   }
 
+  int get _buyerStateCode => ValidationUtils.resolveStateCode(
+        _gstinCtrl.text,
+        fallbackStateCode: AppConfig.companyInfo.stateCode,
+      );
+
+  bool get _isInterState =>
+      _buyerStateCode != AppConfig.companyInfo.stateCode;
+
   Future<void> _promptAndSave() async {
     if (!_validateBeforeSave()) return;
 
     final isEway = _billType == BillType.eway;
-    final totals = InvoiceTotals.fromItems(_items);
+    final totals =
+        InvoiceTotals.fromItems(_items, isInterState: _isInterState);
     final vehicle = ValidationUtils.normalizeVehicle(_vehicleCtrl.text);
 
     final confirmed = await showDialog<bool>(
@@ -371,7 +400,8 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
     setState(() => _saving = true);
 
     final now = DateTime.now();
-    final totals = InvoiceTotals.fromItems(_items);
+    final totals =
+        InvoiceTotals.fromItems(_items, isInterState: _isInterState);
     final vehicle = ValidationUtils.normalizeVehicle(_vehicleCtrl.text);
 
     final draft = InvoiceRecord(
@@ -382,6 +412,7 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
       shipTo: _shipToCtrl.text.trim(),
       buyerGstin: _gstinCtrl.text.trim().toUpperCase(),
       buyerPincode: _pincodeCtrl.text.trim(),
+      buyerStateCode: _buyerStateCode,
       distanceKm: int.tryParse(_distanceCtrl.text.trim()) ?? 20,
       vehicleNo: vehicle,
       customerPhone: _phoneCtrl.text.replaceAll(RegExp(r'\D'), ''),
@@ -530,9 +561,12 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
         fullscreenDialog: true,
         builder: (_) => BillPreviewSheet(
           invoice: inv,
-          initialMode:
-              inv.hasEway ? DocumentViewMode.ewb : DocumentViewMode.invoice,
-          onGenerateEway: _generateEwayForExisting,
+          allowEwayTab: _billType == BillType.eway,
+          initialMode: _billType == BillType.eway && inv.hasEway
+              ? DocumentViewMode.ewb
+              : DocumentViewMode.invoice,
+          onGenerateEway:
+              _billType == BillType.eway ? _generateEwayForExisting : null,
         ),
       ),
     );
@@ -573,7 +607,7 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
       ),
       bottomNavigationBar: IosFloatingBottomBar(
         selectedIndex: _tabIndex,
-        ledgerCount: _invoices.length,
+        ledgerCount: _modeInvoices.length,
         onSelect: (i) => setState(() => _tabIndex = i),
       ),
     );
@@ -590,149 +624,114 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
       ),
       child: GlassContainer(
         borderRadius: 26,
-        tintColor: const Color(0xFF312E81).withValues(alpha: 0.80),
+        tintColor: (isEway ? const Color(0xFF312E81) : const Color(0xFF0F766E))
+            .withValues(alpha: 0.82),
         borderColor: Colors.white.withValues(alpha: 0.28),
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-        child: Column(
+        child: Row(
           children: [
-            Row(
-              children: [
-                InkWell(
-                  onTap: _openServerSettings,
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.asset(
-                        'assets/images/smc_logo.png',
-                        width: 40,
-                        height: 40,
-                        fit: BoxFit.cover,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        company.name.isEmpty ? 'SMC E-Way Bill' : company.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 13.5,
-                          letterSpacing: 0.2,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _tabIndex == 0
-                            ? 'Create ${_billType == BillType.eway ? "Govt E-Way Bill" : "Normal Tax Bill"}'
-                            : 'Invoice & E-Way Ledger',
-                        style: const TextStyle(
-                          color: Color(0xFFA5B4FC),
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                InkWell(
-                  onTap: _openServerSettings,
-                  borderRadius: BorderRadius.circular(20),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: _serverOnline
-                          ? const Color(0xFF10B981).withValues(alpha: 0.26)
-                          : const Color(0xFFEF4444).withValues(alpha: 0.26),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: _serverOnline
-                            ? const Color(0xFF34D399)
-                            : const Color(0xFFFCA5A5),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _checkingServer
-                              ? Icons.sync
-                              : _serverOnline
-                                  ? Icons.cloud_done
-                                  : Icons.cloud_off,
-                          size: 13,
-                          color: Colors.white,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          _checkingServer
-                              ? 'Sync'
-                              : _serverOnline
-                                  ? 'Online'
-                                  : 'Offline',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (_tabIndex == 0) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(4),
+            InkWell(
+              onTap: _openServerSettings,
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding: const EdgeInsets.all(2),
                 decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.24),
-                  borderRadius: BorderRadius.circular(16),
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.asset(
+                    'assets/images/smc_logo.png',
+                    width: 40,
+                    height: 40,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    company.name.isEmpty ? 'SMC E-Way Bill' : company.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13.5,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    isEway
+                        ? (_tabIndex == 0
+                            ? 'Govt E-Way Bill & Dispatch'
+                            : 'E-Way Bill Ledger')
+                        : (_tabIndex == 0
+                            ? 'Invoice & Billing'
+                            : 'Invoice Ledger'),
+                    style: TextStyle(
+                      color: isEway
+                          ? const Color(0xFFA5B4FC)
+                          : const Color(0xFF99F6E4),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            InkWell(
+              onTap: _openServerSettings,
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: _serverOnline
+                      ? const Color(0xFF10B981).withValues(alpha: 0.26)
+                      : const Color(0xFFEF4444).withValues(alpha: 0.26),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.14),
+                    color: _serverOnline
+                        ? const Color(0xFF34D399)
+                        : const Color(0xFFFCA5A5),
                   ),
                 ),
                 child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Expanded(
-                      child: _BillTypeButton(
-                        title: 'E-Way Bill',
-                        subtitle: 'Govt Portal + QR',
-                        icon: Icons.qr_code_2,
-                        selected: isEway,
-                        activeColor: const Color(0xFF10B981),
-                        onTap: () => _onBillTypeChanged(BillType.eway),
-                      ),
+                    Icon(
+                      _checkingServer
+                          ? Icons.sync
+                          : _serverOnline
+                              ? Icons.cloud_done
+                              : Icons.cloud_off,
+                      size: 13,
+                      color: Colors.white,
                     ),
                     const SizedBox(width: 4),
-                    Expanded(
-                      child: _BillTypeButton(
-                        title: 'Normal Bill',
-                        subtitle: 'Standard Tax Bill',
-                        icon: Icons.receipt_long,
-                        selected: !isEway,
-                        activeColor: const Color(0xFF4F46E5),
-                        onTap: () => _onBillTypeChanged(BillType.normal),
+                    Text(
+                      _checkingServer
+                          ? 'Sync'
+                          : _serverOnline
+                              ? 'Online'
+                              : 'Offline',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ],
                 ),
               ),
-            ],
+            ),
           ],
         ),
       ),
@@ -740,7 +739,8 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
   }
 
   Widget _buildNewBillTab() {
-    final totals = InvoiceTotals.fromItems(_items);
+    final totals =
+        InvoiceTotals.fromItems(_items, isInterState: _isInterState);
     final varieties =
         AppConfig.productVarieties[_selectedType] ?? const <ProductVariety>[];
     final isEway = _billType == BillType.eway;
@@ -1097,8 +1097,12 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
                     child: Column(
                       children: [
                         _totalLine('Subtotal', '₹${_currency.format(totals.subtotal)}'),
-                        _totalLine('CGST', '₹${_currency.format(totals.cgst)}'),
-                        _totalLine('SGST', '₹${_currency.format(totals.sgst)}'),
+                        if (_isInterState)
+                          _totalLine('IGST (Inter-State)', '₹${_currency.format(totals.igst)}')
+                        else ...[
+                          _totalLine('CGST', '₹${_currency.format(totals.cgst)}'),
+                          _totalLine('SGST', '₹${_currency.format(totals.sgst)}'),
+                        ],
                         const Divider(height: 16),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1171,13 +1175,14 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
   }
 
   Widget _buildLedgerTab() {
+    final modeList = _modeInvoices;
     final totalRevenue =
-        _invoices.fold<double>(0, (sum, inv) => sum + inv.totals.grandTotal);
+        modeList.fold<double>(0, (sum, inv) => sum + inv.totals.grandTotal);
     final todayStr = DateFormat('dd/MM/yyyy').format(DateTime.now());
-    final todayCount = _invoices.where((i) => i.date == todayStr).length;
-    final activeEwbCount = _invoices.where((i) => i.hasEway).length;
+    final todayCount = modeList.where((i) => i.date == todayStr).length;
+    final activeEwbCount = modeList.where((i) => i.hasEway).length;
 
-    final filtered = _invoices.where((inv) {
+    final filtered = modeList.where((inv) {
       if (_searchQuery.isNotEmpty) {
         final q = _searchQuery.toLowerCase();
         if (!inv.shipTo.toLowerCase().contains(q) &&
@@ -1215,7 +1220,7 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
               Expanded(
                 child: _MetricTile(
                   label: 'Total Bills',
-                  value: '${_invoices.length}',
+                  value: '${modeList.length}',
                   icon: Icons.receipt_long,
                   color: const Color(0xFF0284C7),
                 ),
@@ -1236,8 +1241,10 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _MetricTile(
-                  label: 'Active EWB',
-                  value: '$activeEwbCount',
+                  label: _billType == BillType.eway ? 'Active EWB' : 'Normal Bills',
+                  value: _billType == BillType.eway
+                      ? '$activeEwbCount'
+                      : '${modeList.length}',
                   icon: Icons.verified,
                   color: const Color(0xFF334155),
                 ),
@@ -1468,7 +1475,7 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
                   targetCustomer: false,
                 ),
               ),
-              if (!inv.hasEway) ...[
+              if (_billType == BillType.eway && !inv.hasEway) ...[
                 const SizedBox(width: 8),
                 _CardBtn(
                   icon: _actionLoadingId == inv.id
@@ -1566,73 +1573,6 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
           Text(label, style: const TextStyle(color: Color(0xFF475569))),
           Text(val, style: const TextStyle(fontWeight: FontWeight.w700)),
         ],
-      ),
-    );
-  }
-}
-
-class _BillTypeButton extends StatelessWidget {
-  final String title;
-  final String subtitle;
-  final IconData icon;
-  final bool selected;
-  final Color activeColor;
-  final VoidCallback onTap;
-
-  const _BillTypeButton({
-    required this.title,
-    required this.subtitle,
-    required this.icon,
-    required this.selected,
-    required this.activeColor,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-        decoration: BoxDecoration(
-          color: selected ? activeColor : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              icon,
-              size: 19,
-              color: selected ? Colors.white : Colors.white.withValues(alpha: 0.72),
-            ),
-            const SizedBox(width: 7),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 12.5,
-                    color: selected ? Colors.white : Colors.white.withValues(alpha: 0.85),
-                  ),
-                ),
-                Text(
-                  subtitle,
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    color: selected
-                        ? Colors.white.withValues(alpha: 0.92)
-                        : Colors.white.withValues(alpha: 0.60),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }

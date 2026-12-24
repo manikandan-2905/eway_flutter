@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
@@ -245,7 +246,12 @@ class PdfShareService {
                       center: true,
                       color: PdfColors.green800,
                     ),
-                    _cell('Tirunelveli', center: true),
+                    _cell(
+                      company.dispatchPlace.isNotEmpty
+                          ? company.dispatchPlace
+                          : 'Origin',
+                      center: true,
+                    ),
                     _cell(inv.date, center: true),
                     _cell('-', center: true),
                   ],
@@ -277,14 +283,6 @@ class PdfShareService {
               company.name,
               style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold),
             ),
-            pw.Text(
-              company.subTitle,
-              style: pw.TextStyle(
-                fontSize: 9.5,
-                fontWeight: pw.FontWeight.bold,
-                color: PdfColors.blue700,
-              ),
-            ),
             pw.SizedBox(height: 2),
             pw.Text(
               company.address,
@@ -297,9 +295,7 @@ class PdfShareService {
             pw.SizedBox(height: 6),
             pw.Divider(thickness: 1.5, color: PdfColors.blue700),
             pw.Text(
-              inv.hasEway
-                  ? 'TAX INVOICE / E-WAY DISPATCH'
-                  : 'TAX INVOICE / BILL OF SUPPLY',
+              'INVOICE',
               style: pw.TextStyle(
                 fontSize: 12,
                 fontWeight: pw.FontWeight.bold,
@@ -441,8 +437,12 @@ class PdfShareService {
           child: pw.Column(
             children: [
               _totalRow('Subtotal', 'Rs. ${_currency.format(inv.totals.subtotal)}'),
-              _totalRow('CGST', 'Rs. ${_currency.format(inv.totals.cgst)}'),
-              _totalRow('SGST', 'Rs. ${_currency.format(inv.totals.sgst)}'),
+              if (inv.totals.igst > 0)
+                _totalRow('IGST', 'Rs. ${_currency.format(inv.totals.igst)}')
+              else ...[
+                _totalRow('CGST', 'Rs. ${_currency.format(inv.totals.cgst)}'),
+                _totalRow('SGST', 'Rs. ${_currency.format(inv.totals.sgst)}'),
+              ],
               pw.Divider(color: PdfColors.grey500),
               _totalRow(
                 'Net Payable',
@@ -564,7 +564,7 @@ class PdfShareService {
     final fileName = 'SMC_Bill_$safeNo.pdf';
     final message = _buildSummaryText(inv);
 
-    if (Platform.isAndroid) {
+    if (!kIsWeb && Platform.isAndroid) {
       try {
         final launched = await _whatsappChannel.invokeMethod<bool>(
           'sharePdfToWhatsApp',

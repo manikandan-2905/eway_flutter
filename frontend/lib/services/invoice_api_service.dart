@@ -27,14 +27,25 @@ class InvoiceApiService {
     return Uri.parse('$cleanBase$prefix$path');
   }
 
+  static Map<String, String> _headers({bool jsonBody = false}) {
+    final headers = <String, String>{
+      'Accept': 'application/json',
+    };
+    if (jsonBody) {
+      headers['Content-Type'] = 'application/json';
+    }
+    final apiKey = AppConfig.appApiKey;
+    if (apiKey.isNotEmpty) {
+      headers['x-api-key'] = apiKey;
+    }
+    return headers;
+  }
+
   static Future<PingResult> pingAndFetchInvoices(String baseUrl) async {
     final stopwatch = Stopwatch()..start();
     try {
       final res = await http
-          .get(
-            _endpoint(baseUrl, '/invoices'),
-            headers: const {'Accept': 'application/json'},
-          )
+          .get(_endpoint(baseUrl, '/invoices'), headers: _headers())
           .timeout(_timeout);
       stopwatch.stop();
 
@@ -67,6 +78,22 @@ class InvoiceApiService {
     }
   }
 
+  static Future<void> fetchProductCatalog(String baseUrl) async {
+    try {
+      final res = await http
+          .get(_endpoint(baseUrl, '/invoices/products'), headers: _headers())
+          .timeout(_timeout);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          AppConfig.updateCatalogFromBackend(Map<String, dynamic>.from(decoded));
+        }
+      }
+    } catch (_) {
+      // Keep local fallback catalog when offline
+    }
+  }
+
   static Future<InvoiceRecord> createInvoice(
     String baseUrl,
     InvoiceRecord draft, {
@@ -75,10 +102,7 @@ class InvoiceApiService {
     final res = await http
         .post(
           _endpoint(baseUrl, '/invoices'),
-          headers: const {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
+          headers: _headers(jsonBody: true),
           body: jsonEncode(draft.toCreatePayload(generateEway: generateEway)),
         )
         .timeout(const Duration(seconds: 20));
@@ -100,10 +124,7 @@ class InvoiceApiService {
     final res = await http
         .post(
           _endpoint(baseUrl, '/invoices/$invoiceId/generate-eway'),
-          headers: const {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
+          headers: _headers(jsonBody: true),
         )
         .timeout(const Duration(seconds: 20));
 
@@ -119,10 +140,7 @@ class InvoiceApiService {
 
   static Future<void> deleteInvoice(String baseUrl, String invoiceId) async {
     final res = await http
-        .delete(
-          _endpoint(baseUrl, '/invoices/$invoiceId'),
-          headers: const {'Accept': 'application/json'},
-        )
+        .delete(_endpoint(baseUrl, '/invoices/$invoiceId'), headers: _headers())
         .timeout(_timeout);
 
     if (res.statusCode < 200 || res.statusCode >= 300) {

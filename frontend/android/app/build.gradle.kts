@@ -35,6 +35,26 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    flavorDimensions += "app"
+    productFlavors {
+        create("eway") {
+            dimension = "app"
+            applicationId = "com.subbiahminerals.eway"
+            resValue("string", "app_name", "SMC E-Way Bill")
+        }
+        create("normal") {
+            dimension = "app"
+            applicationId = "com.subbiahminerals.billing"
+            resValue("string", "app_name", "SMC Billing")
         }
     }
 }

@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const invoiceSchema = new mongoose.Schema({
-  invoiceNo: { type: String, required: true },
+  invoiceNo: { type: String, required: true, unique: true, trim: true },
   date: { type: String, required: true },
   dateTime: { type: String },
   shipTo: { type: String, required: true },

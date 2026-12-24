@@ -81,7 +81,17 @@ void main() {
       expect(totals.subtotal, 11000);
       expect(totals.cgst, 250 + 90);
       expect(totals.sgst, 250 + 90);
+      expect(totals.igst, 0);
       expect(totals.grandTotal, 11680);
+
+      final interStateTotals = InvoiceTotals.fromItems(items, isInterState: true);
+      expect(interStateTotals.cgst, 0);
+      expect(interStateTotals.sgst, 0);
+      expect(interStateTotals.igst, 680);
+      expect(interStateTotals.grandTotal, 11680);
+
+      expect(ValidationUtils.resolveStateCode('29ABCDE1234F1Z5'), 29);
+      expect(ValidationUtils.resolveStateCode('URP'), 33);
     });
   });
 

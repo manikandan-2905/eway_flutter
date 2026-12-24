@@ -10,12 +10,14 @@ import 'glass_widgets.dart';
 class BillPreviewSheet extends StatefulWidget {
   final InvoiceRecord invoice;
   final DocumentViewMode initialMode;
+  final bool allowEwayTab;
   final Future<InvoiceRecord?> Function(String invoiceId)? onGenerateEway;
 
   const BillPreviewSheet({
     super.key,
     required this.invoice,
     required this.initialMode,
+    this.allowEwayTab = true,
     this.onGenerateEway,
   });
 
@@ -105,16 +107,19 @@ class _BillPreviewSheetState extends State<BillPreviewSheet> {
                   ),
                   child: Row(
                     children: [
+                      if (widget.allowEwayTab) ...[
+                        _ModePill(
+                          label: 'Govt EWB-01',
+                          icon: Icons.qr_code_2,
+                          selected: _mode == DocumentViewMode.ewb,
+                          activeColor: const Color(0xFF059669),
+                          onTap: () =>
+                              setState(() => _mode = DocumentViewMode.ewb),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       _ModePill(
-                        label: 'Govt EWB-01',
-                        icon: Icons.qr_code_2,
-                        selected: _mode == DocumentViewMode.ewb,
-                        activeColor: const Color(0xFF059669),
-                        onTap: () => setState(() => _mode = DocumentViewMode.ewb),
-                      ),
-                      const SizedBox(width: 8),
-                      _ModePill(
-                        label: 'Tax Bill',
+                        label: 'Invoice',
                         icon: Icons.receipt_long,
                         selected: _mode == DocumentViewMode.invoice,
                         activeColor: const Color(0xFF007AFF),
@@ -397,7 +402,12 @@ class _BillPreviewSheetState extends State<BillPreviewSheet> {
               'Vehicle No.',
               _invoice.vehicleNo.isEmpty ? 'N/A' : _invoice.vehicleNo
             ],
-            ['From', 'Tirunelveli'],
+            [
+              'From',
+              company.dispatchPlace.isNotEmpty
+                  ? company.dispatchPlace
+                  : 'Origin'
+            ],
             ['Entered Date', _invoice.date],
           ]),
         ],
@@ -426,15 +436,6 @@ class _BillPreviewSheetState extends State<BillPreviewSheet> {
                   fontWeight: FontWeight.w800,
                 ),
               ),
-              Text(
-                company.subTitle,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF0284C7),
-                ),
-              ),
               const SizedBox(height: 2),
               Text(
                 company.address,
@@ -447,9 +448,9 @@ class _BillPreviewSheetState extends State<BillPreviewSheet> {
                 style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
               ),
               const Divider(thickness: 1.5, color: Color(0xFF0284C7)),
-              Text(
-                _invoice.hasEway ? 'E-WAY TAX INVOICE' : 'NORMAL TAX INVOICE',
-                style: const TextStyle(
+              const Text(
+                'INVOICE',
+                style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1,
@@ -571,8 +572,12 @@ class _BillPreviewSheetState extends State<BillPreviewSheet> {
             child: Column(
               children: [
                 _sumRow('Subtotal', '₹${_currency.format(_invoice.totals.subtotal)}'),
-                _sumRow('CGST', '₹${_currency.format(_invoice.totals.cgst)}'),
-                _sumRow('SGST', '₹${_currency.format(_invoice.totals.sgst)}'),
+                if (_invoice.totals.igst > 0)
+                  _sumRow('IGST', '₹${_currency.format(_invoice.totals.igst)}')
+                else ...[
+                  _sumRow('CGST', '₹${_currency.format(_invoice.totals.cgst)}'),
+                  _sumRow('SGST', '₹${_currency.format(_invoice.totals.sgst)}'),
+                ],
                 const Divider(),
                 _sumRow(
                   'Net Payable',

@@ -150,10 +150,17 @@ async function generateEwayBill(invoice) {
   const ewbToken = await getEwbSessionToken();
   const apiKey = process.env.SANDBOX_API_KEY;
 
-  const supplierGstin = process.env.EWB_GSTIN || '33CWJPS9076H1ZW';
-  const dispatchPincode = Number(process.env.DISPATCH_PINCODE || 627201);
-  const dispatchStateCode = Number(process.env.DISPATCH_STATE_CODE || 33);
-  const dispatchPlace = process.env.DISPATCH_PLACE || 'Tirunelveli';
+  const supplierGstin = (process.env.EWB_GSTIN || '').trim();
+  const companyName = (process.env.COMPANY_NAME || '').trim();
+  const dispatchAddr1 = (process.env.DISPATCH_ADDR1 || '').trim();
+  const dispatchAddr2 = (process.env.DISPATCH_ADDR2 || '').trim();
+  const dispatchPincode = Number(process.env.DISPATCH_PINCODE);
+  const dispatchStateCode = Number(process.env.DISPATCH_STATE_CODE);
+  const dispatchPlace = (process.env.DISPATCH_PLACE || '').trim();
+
+  if (!supplierGstin || !companyName || !dispatchAddr1 || !dispatchPlace || !dispatchPincode || !dispatchStateCode) {
+    throw new Error('Supplier/Dispatch configuration missing in backend environment variables.');
+  }
 
   // Buyer details
   const buyerGstin = (invoice.buyerGstin && invoice.buyerGstin.trim().length === 15)
@@ -164,7 +171,11 @@ async function generateEwayBill(invoice) {
     ? Number(invoice.buyerPincode)
     : dispatchPincode;
 
-  const toStateCode = invoice.buyerStateCode ? Number(invoice.buyerStateCode) : 33;
+  // Derive buyer state code from 15-digit GSTIN prefix if available, else fall back to invoice/dispatch state
+  const gstinStatePrefix = buyerGstin !== 'URP' ? Number(buyerGstin.slice(0, 2)) : NaN;
+  const toStateCode = !isNaN(gstinStatePrefix) && gstinStatePrefix > 0
+    ? gstinStatePrefix
+    : (invoice.buyerStateCode ? Number(invoice.buyerStateCode) : dispatchStateCode);
   const isInterState = toStateCode !== dispatchStateCode;
 
   // Prepare Item List for Government Payload
@@ -218,9 +229,9 @@ async function generateEwayBill(invoice) {
 
     // Consignor (Supplier)
     fromGstin: supplierGstin,
-    fromTrdName: 'SUBBIAH MINERALS & CHEMICALS',
-    fromAddr1: '274/1 Madhavakurich Road',
-    fromAddr2: 'Tirunelveli',
+    fromTrdName: companyName,
+    fromAddr1: dispatchAddr1,
+    fromAddr2: dispatchAddr2 || dispatchPlace,
     fromPlace: dispatchPlace,
     fromPincode: dispatchPincode,
     fromStateCode: dispatchStateCode,

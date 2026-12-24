@@ -35,6 +35,16 @@ class ValidationUtils {
     if (upper.isEmpty || upper == 'URP') return true;
     return gstinRegex.hasMatch(upper);
   }
+
+  /// Extracts state code from the first 2 digits of a 15-character GSTIN.
+  static int resolveStateCode(String gstin, {int fallbackStateCode = 33}) {
+    final upper = gstin.trim().toUpperCase();
+    if (upper.length == 15) {
+      final parsed = int.tryParse(upper.substring(0, 2));
+      if (parsed != null && parsed > 0) return parsed;
+    }
+    return fallbackStateCode;
+  }
 }
 
 class BillNumberHelper {
@@ -157,25 +167,34 @@ class InvoiceTotals {
     required this.grandTotal,
   });
 
-  factory InvoiceTotals.fromItems(List<InvoiceItem> items) {
+  factory InvoiceTotals.fromItems(
+    List<InvoiceItem> items, {
+    bool isInterState = false,
+  }) {
     double subtotal = 0;
     double cgst = 0;
     double sgst = 0;
+    double igst = 0;
 
     for (final item in items) {
       final sub = item.qty * item.rate;
       final tax = AppConfig.productTypes[item.type] ??
           AppConfig.productTypes['POWDER']!;
       subtotal += sub;
-      cgst += (sub * tax.cgst) / 100.0;
-      sgst += (sub * tax.sgst) / 100.0;
+      if (isInterState) {
+        igst += (sub * (tax.cgst + tax.sgst)) / 100.0;
+      } else {
+        cgst += (sub * tax.cgst) / 100.0;
+        sgst += (sub * tax.sgst) / 100.0;
+      }
     }
 
     return InvoiceTotals(
       subtotal: subtotal,
       cgst: cgst,
       sgst: sgst,
-      grandTotal: subtotal + cgst + sgst,
+      igst: igst,
+      grandTotal: subtotal + cgst + sgst + igst,
     );
   }
 
