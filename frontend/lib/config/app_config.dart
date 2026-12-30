@@ -20,6 +20,37 @@ class CompanyInfo {
     required this.pincode,
     required this.stateCode,
   });
+
+  factory CompanyInfo.fromJson(Map<String, dynamic> json, {CompanyInfo? fallback}) {
+    String pick(String key, String fb) {
+      final v = (json[key] ?? '').toString().trim();
+      return v.isNotEmpty ? v : fb;
+    }
+
+    return CompanyInfo(
+      name: pick('name', fallback?.name ?? ''),
+      subTitle: pick('subTitle', fallback?.subTitle ?? ''),
+      gstin: pick('gstin', fallback?.gstin ?? ''),
+      phone: pick('phone', fallback?.phone ?? ''),
+      address: pick('address', fallback?.address ?? ''),
+      dispatchPlace: pick('dispatchPlace', fallback?.dispatchPlace ?? ''),
+      pincode: pick('pincode', fallback?.pincode ?? '627201'),
+      stateCode: (json['stateCode'] as num?)?.toInt() ??
+          int.tryParse((json['stateCode'] ?? '').toString()) ??
+          (fallback?.stateCode ?? 33),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'subTitle': subTitle,
+        'gstin': gstin,
+        'phone': phone,
+        'address': address,
+        'dispatchPlace': dispatchPlace,
+        'pincode': pincode,
+        'stateCode': stateCode,
+      };
 }
 
 class ProductTypeConfig {
@@ -38,6 +69,14 @@ class ProductTypeConfig {
     required this.defaultHsn,
     required this.tariffCode,
   });
+
+  Map<String, dynamic> toJson() => {
+        'label': label,
+        'cgst': cgst,
+        'sgst': sgst,
+        'defaultHsn': defaultHsn,
+        'tariffCode': tariffCode,
+      };
 }
 
 class ProductVariety {
@@ -52,20 +91,48 @@ class ProductVariety {
     required this.defaultRate,
     required this.unit,
   });
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'hsn': hsn,
+        'defaultRate': defaultRate,
+        'unit': unit,
+      };
 }
 
 class AppConfig {
   AppConfig._();
+
+  static CompanyInfo? _remoteCompanyInfo;
 
   static String _env(String key, {String dartDefine = ''}) {
     if (dartDefine.trim().isNotEmpty) return dartDefine.trim();
     return (dotenv.env[key] ?? '').trim();
   }
 
+  static bool get isProduction {
+    const defineEnv = String.fromEnvironment('APP_ENV');
+    return _env('APP_ENV', dartDefine: defineEnv).toLowerCase() != 'development';
+  }
+
+  static String get devServerUrl {
+    const defineDev = String.fromEnvironment('DEV_SERVER_URL');
+    return _env('DEV_SERVER_URL', dartDefine: defineDev)
+        .replaceAll(RegExp(r'/+$'), '');
+  }
+
+  static String get prodServerUrl {
+    const defineProd = String.fromEnvironment('PROD_SERVER_URL');
+    return _env('PROD_SERVER_URL', dartDefine: defineProd)
+        .replaceAll(RegExp(r'/+$'), '');
+  }
+
   static String get defaultServerUrl {
     const defineUrl = String.fromEnvironment('DEFAULT_SERVER_URL');
-    return _env('DEFAULT_SERVER_URL', dartDefine: defineUrl)
+    final override = _env('DEFAULT_SERVER_URL', dartDefine: defineUrl)
         .replaceAll(RegExp(r'/+$'), '');
+    if (override.isNotEmpty) return override;
+    return isProduction ? prodServerUrl : devServerUrl;
   }
 
   static String get apiPrefix {
@@ -80,7 +147,7 @@ class AppConfig {
     return _env('APP_API_KEY', dartDefine: defineKey);
   }
 
-  static CompanyInfo get companyInfo => CompanyInfo(
+  static CompanyInfo get _envCompanyInfo => CompanyInfo(
         name: _env('COMPANY_NAME',
             dartDefine: const String.fromEnvironment('COMPANY_NAME')),
         subTitle: _env('COMPANY_SUBTITLE',
@@ -97,6 +164,8 @@ class AppConfig {
             dartDefine: const String.fromEnvironment('COMPANY_PINCODE')),
         stateCode: int.tryParse(_env('COMPANY_STATE_CODE')) ?? 33,
       );
+
+  static CompanyInfo get companyInfo => _remoteCompanyInfo ?? _envCompanyInfo;
 
   static Map<String, ProductTypeConfig> productTypes = {
     'POWDER': const ProductTypeConfig(
@@ -154,9 +223,21 @@ class AppConfig {
     ],
   };
 
+  static Map<String, dynamic> exportCatalogPayload() => {
+        'productTypes': {
+          for (final e in productTypes.entries) e.key: e.value.toJson(),
+        },
+        'productVarieties': {
+          for (final e in productVarieties.entries)
+            e.key: e.value.map((v) => v.toJson()).toList(),
+        },
+        'companyInfo': companyInfo.toJson(),
+      };
+
   static void updateCatalogFromBackend(Map<String, dynamic> data) {
     final rawTypes = data['productTypes'];
     final rawVarieties = data['productVarieties'];
+    final rawCompany = data['companyInfo'];
 
     if (rawTypes is Map) {
       final parsedTypes = <String, ProductTypeConfig>{};
@@ -193,6 +274,13 @@ class AppConfig {
         }
       });
       if (parsedVarieties.isNotEmpty) productVarieties = parsedVarieties;
+    }
+
+    if (rawCompany is Map) {
+      _remoteCompanyInfo = CompanyInfo.fromJson(
+        Map<String, dynamic>.from(rawCompany),
+        fallback: _envCompanyInfo,
+      );
     }
   }
 

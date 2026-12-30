@@ -7,9 +7,9 @@ import '../models/invoice_models.dart';
 import '../services/invoice_api_service.dart';
 import '../services/pdf_share_service.dart';
 import '../services/secure_storage_service.dart';
+import '../widgets/admin_panel_sheet.dart';
 import '../widgets/bill_preview_sheet.dart';
 import '../widgets/glass_widgets.dart';
-import '../widgets/server_settings_dialog.dart';
 
 class EwayHomeScreen extends StatefulWidget {
   final BillType appBillType;
@@ -28,7 +28,6 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
   String _serverUrl = '';
   bool _serverOnline = false;
   bool _checkingServer = true;
-  int? _pingLatency;
   Timer? _pingTimer;
 
   bool _saving = false;
@@ -132,15 +131,40 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
   Future<void> _bootstrap() async {
     final savedUrl = await SecureStorageService.getServerUrl();
     final cached = await SecureStorageService.getCachedInvoices();
+    final cachedCatalog = await SecureStorageService.getCachedCatalog();
+    if (cachedCatalog != null) {
+      AppConfig.updateCatalogFromBackend(cachedCatalog);
+    }
     if (!mounted) return;
     setState(() {
       _serverUrl = savedUrl;
+      _ensureValidCatalogSelection();
       if (cached.isNotEmpty) {
         _invoices = cached;
         _invoiceNoCtrl.text = BillNumberHelper.nextBillNumber(_invoices, _billType);
       }
     });
     await _syncWithServer();
+  }
+
+  void _ensureValidCatalogSelection() {
+    if (AppConfig.productTypes.isEmpty) return;
+    if (!AppConfig.productTypes.containsKey(_selectedType)) {
+      _selectedType = AppConfig.productTypes.keys.first;
+    }
+    final list = AppConfig.productVarieties[_selectedType] ?? const <ProductVariety>[];
+    if (list.isNotEmpty) {
+      final match = list.where((v) => v.name == _selectedVarietyName);
+      final chosen = match.isNotEmpty ? match.first : list.first;
+      _selectedVarietyName = chosen.name;
+      _selectedHsn = chosen.hsn;
+      _selectedUnit = chosen.unit;
+    } else {
+      final cat = AppConfig.productTypes[_selectedType];
+      _selectedVarietyName = '';
+      _selectedHsn = cat?.defaultHsn ?? '2507';
+      _selectedUnit = 'TON';
+    }
   }
 
   Future<void> _syncWithServer() async {
@@ -171,12 +195,12 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
     setState(() {
       _checkingServer = false;
       _serverOnline = res.online;
-      _pingLatency = res.latencyMs;
       if (res.online) {
         _invoices = [...remainingOffline, ...res.invoices];
         _invoiceNoCtrl.text =
             BillNumberHelper.nextBillNumber(_invoices, _billType);
       }
+      _ensureValidCatalogSelection();
     });
     if (res.online) {
       await SecureStorageService.saveCachedInvoices(_invoices);
@@ -226,6 +250,10 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
   }
 
   void _addItem() {
+    if (_selectedVarietyName.isEmpty) {
+      _showBanner('Add a product to this category in Admin Panel first.', isError: true);
+      return;
+    }
     final qty = double.tryParse(_qtyCtrl.text.trim());
     if (qty == null || qty <= 0) {
       _focusField('qty', _qtyFocus, _qtyKey, 'Enter valid quantity / units');
@@ -572,19 +600,216 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
     );
   }
 
-  Future<void> _openServerSettings() async {
-    final newUrl = await showDialog<String>(
+  Future<void> _openAdminPanel() async {
+    final pinCtrl = TextEditingController();
+    final urlCtrl = TextEditingController(text: _serverUrl);
+    String? pinError;
+    bool verifying = false;
+    bool showUrlField = false;
+
+    final verifiedPin = await showDialog<String>(
       context: context,
-      builder: (_) => ServerSettingsDialog(
-        currentUrl: _serverUrl,
-        isOnline: _serverOnline,
-        latencyMs: _pingLatency,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          Future<void> verify() async {
+            final candidateUrl =
+                urlCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
+            if (!SecureStorageService.isAllowedServerUrl(candidateUrl)) {
+              setDialogState(
+                () => pinError =
+                    'Use HTTPS for live URL (HTTP allowed only for localhost/LAN).',
+              );
+              return;
+            }
+            if (candidateUrl != _serverUrl) {
+              await SecureStorageService.saveServerUrl(candidateUrl);
+              if (mounted) {
+                setState(() => _serverUrl = candidateUrl);
+                _syncWithServer();
+              }
+            }
+
+            final pin = pinCtrl.text.trim();
+            if (pin.isEmpty) {
+              setDialogState(() => pinError = 'Enter Admin PIN');
+              return;
+            }
+            setDialogState(() {
+              verifying = true;
+              pinError = null;
+            });
+            try {
+              final ok =
+                  await InvoiceApiService.verifyAdminPin(candidateUrl, pin);
+              if (ok && ctx.mounted) {
+                Navigator.of(ctx).pop(pin);
+              } else {
+                setDialogState(() {
+                  verifying = false;
+                  pinError = 'Invalid Admin PIN';
+                });
+              }
+            } catch (e) {
+              setDialogState(() {
+                verifying = false;
+                pinError = e.toString().replaceFirst('Exception: ', '');
+              });
+            }
+          }
+
+          return Dialog(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            child: GlassContainer(
+              borderRadius: 24,
+              tintColor: Colors.white.withValues(alpha: 0.92),
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.admin_panel_settings,
+                          color: Color(0xFF4F46E5)),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Admin Panel Access',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Switch Local / Live URL',
+                        onPressed: () =>
+                            setDialogState(() => showUrlField = !showUrlField),
+                        icon: Icon(
+                          Icons.dns_outlined,
+                          size: 20,
+                          color: showUrlField
+                              ? const Color(0xFF4F46E5)
+                              : const Color(0xFF64748B),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Enter Admin PIN to manage categories, GST rates, products, and view history.',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                  ),
+                  if (showUrlField) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: urlCtrl,
+                      keyboardType: TextInputType.url,
+                      decoration: InputDecoration(
+                        labelText: 'Server URL (Local or Live)',
+                        hintText: 'http://localhost:5000',
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        TextButton(
+                          onPressed: () => setDialogState(
+                            () => urlCtrl.text = AppConfig.devServerUrl,
+                          ),
+                          child: const Text('Use Dev',
+                              style: TextStyle(fontSize: 11.5)),
+                        ),
+                        TextButton(
+                          onPressed: () => setDialogState(
+                            () => urlCtrl.text = AppConfig.prodServerUrl,
+                          ),
+                          child: const Text('Use Prod',
+                              style: TextStyle(fontSize: 11.5)),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: pinCtrl,
+                    autofocus: true,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    onSubmitted: (_) => verify(),
+                    decoration: InputDecoration(
+                      labelText: 'Admin PIN',
+                      errorText: pinError,
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed:
+                              verifying ? null : () => Navigator.of(ctx).pop(),
+                          child: const Text('Cancel'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: verifying ? null : verify,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF4F46E5),
+                          ),
+                          child: verifying
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text('Open'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
-    if (newUrl != null && newUrl.isNotEmpty && mounted) {
-      setState(() => _serverUrl = newUrl);
-      await _syncWithServer();
-      _showBanner('Server URL updated.');
+
+    pinCtrl.dispose();
+    urlCtrl.dispose();
+    if (verifiedPin == null || !mounted) return;
+
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => AdminPanelSheet(
+          serverUrl: _serverUrl,
+          adminPin: verifiedPin,
+          onServerUrlUpdated: (newUrl) {
+            if (mounted) {
+              setState(() => _serverUrl = newUrl);
+              _syncWithServer();
+            }
+          },
+        ),
+      ),
+    );
+
+    if (mounted) {
+      setState(() => _ensureValidCatalogSelection());
     }
   }
 
@@ -630,9 +855,8 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
         child: Row(
           children: [
-            InkWell(
-              onTap: _openServerSettings,
-              borderRadius: BorderRadius.circular(14),
+            GestureDetector(
+              onDoubleTap: _openAdminPanel,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(13),
                 child: Image.asset(
@@ -681,50 +905,46 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
                 ],
               ),
             ),
-            InkWell(
-              onTap: _openServerSettings,
-              borderRadius: BorderRadius.circular(20),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
+            Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: _serverOnline
+                    ? const Color(0xFF10B981).withValues(alpha: 0.26)
+                    : const Color(0xFFEF4444).withValues(alpha: 0.26),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
                   color: _serverOnline
-                      ? const Color(0xFF10B981).withValues(alpha: 0.26)
-                      : const Color(0xFFEF4444).withValues(alpha: 0.26),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: _serverOnline
-                        ? const Color(0xFF34D399)
-                        : const Color(0xFFFCA5A5),
+                      ? const Color(0xFF34D399)
+                      : const Color(0xFFFCA5A5),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _checkingServer
+                        ? Icons.sync
+                        : _serverOnline
+                            ? Icons.cloud_done
+                            : Icons.cloud_off,
+                    size: 13,
+                    color: Colors.white,
                   ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _checkingServer
-                          ? Icons.sync
-                          : _serverOnline
-                              ? Icons.cloud_done
-                              : Icons.cloud_off,
-                      size: 13,
+                  const SizedBox(width: 4),
+                  Text(
+                    _checkingServer
+                        ? 'Sync'
+                        : _serverOnline
+                            ? 'Online'
+                            : 'Offline',
+                    style: const TextStyle(
                       color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
                     ),
-                    const SizedBox(width: 4),
-                    Text(
-                      _checkingServer
-                          ? 'Sync'
-                          : _serverOnline
-                              ? 'Online'
-                              : 'Offline',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -907,27 +1127,38 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              initialValue: _selectedType,
+                              initialValue: AppConfig.productTypes.containsKey(_selectedType)
+                                  ? _selectedType
+                                  : null,
                               isExpanded: true,
                               decoration: _dropdownDecoration('Category'),
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 'POWDER',
-                                  child: Text('Dolomite Powder (5%)'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'BRICKS',
-                                  child: Text('Bricks (18%)'),
-                                ),
-                              ],
+                              items: AppConfig.productTypes.values
+                                  .map(
+                                    (cat) => DropdownMenuItem(
+                                      value: cat.key,
+                                      child: Text(
+                                        '${cat.label} (${(cat.cgst + cat.sgst).toStringAsFixed(0)}%)',
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
                               onChanged: (val) {
                                 if (val == null) return;
-                                final first = AppConfig.productVarieties[val]!.first;
+                                final list = AppConfig.productVarieties[val] ??
+                                    const <ProductVariety>[];
+                                final cat = AppConfig.productTypes[val];
                                 setState(() {
                                   _selectedType = val;
-                                  _selectedVarietyName = first.name;
-                                  _selectedHsn = first.hsn;
-                                  _selectedUnit = first.unit;
+                                  if (list.isNotEmpty) {
+                                    final first = list.first;
+                                    _selectedVarietyName = first.name;
+                                    _selectedHsn = first.hsn;
+                                    _selectedUnit = first.unit;
+                                  } else {
+                                    _selectedVarietyName = '';
+                                    _selectedHsn = cat?.defaultHsn ?? '2507';
+                                    _selectedUnit = 'TON';
+                                  }
                                   _qtyCtrl.clear();
                                   _rateCtrl.clear();
                                 });
@@ -937,7 +1168,9 @@ class _EwayHomeScreenState extends State<EwayHomeScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              initialValue: _selectedVarietyName,
+                              initialValue: varieties.any((v) => v.name == _selectedVarietyName)
+                                  ? _selectedVarietyName
+                                  : null,
                               isExpanded: true,
                               decoration: _dropdownDecoration('Variety'),
                               items: varieties

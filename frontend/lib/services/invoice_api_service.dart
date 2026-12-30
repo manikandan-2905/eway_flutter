@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
 import '../models/invoice_models.dart';
+import 'secure_storage_service.dart';
 
 class PingResult {
   final bool online;
@@ -86,12 +87,103 @@ class InvoiceApiService {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final decoded = jsonDecode(res.body);
         if (decoded is Map) {
-          AppConfig.updateCatalogFromBackend(Map<String, dynamic>.from(decoded));
+          final map = Map<String, dynamic>.from(decoded);
+          AppConfig.updateCatalogFromBackend(map);
+          await SecureStorageService.saveCachedCatalog(map);
         }
       }
     } catch (_) {
       // Keep local fallback catalog when offline
     }
+  }
+
+  static Future<bool> verifyAdminPin(String baseUrl, String pin) async {
+    final res = await http
+        .post(
+          _endpoint(baseUrl, '/admin/verify-pin'),
+          headers: _headers(jsonBody: true),
+          body: jsonEncode({'pin': pin}),
+        )
+        .timeout(_timeout);
+    try {
+      final decoded = jsonDecode(res.body);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return decoded is Map && decoded['success'] == true;
+      }
+      final msg = decoded is Map
+          ? (decoded['message'] ?? 'Invalid PIN').toString()
+          : 'Invalid PIN';
+      throw Exception(msg);
+    } on FormatException {
+      if (res.statusCode == 404) {
+        throw Exception(
+          'Admin API not found on this server (404). Deploy updated backend or switch to Local URL.',
+        );
+      }
+      throw Exception('Unexpected server response (HTTP ${res.statusCode}).');
+    }
+  }
+
+  static Future<void> saveAdminConfig(
+    String baseUrl, {
+    required String pin,
+    required Map<String, ProductTypeConfig> productTypes,
+    required Map<String, List<ProductVariety>> productVarieties,
+    required CompanyInfo companyInfo,
+    required String action,
+    required String summary,
+    Map<String, dynamic>? details,
+  }) async {
+    final res = await http
+        .put(
+          _endpoint(baseUrl, '/admin/config'),
+          headers: _headers(jsonBody: true),
+          body: jsonEncode({
+            'pin': pin,
+            'productTypes': {
+              for (final e in productTypes.entries) e.key: e.value.toJson(),
+            },
+            'productVarieties': {
+              for (final e in productVarieties.entries)
+                e.key: e.value.map((v) => v.toJson()).toList(),
+            },
+            'companyInfo': companyInfo.toJson(),
+            'action': action,
+            'summary': summary,
+            'details': details ?? <String, dynamic>{},
+          }),
+        )
+        .timeout(_timeout);
+
+    final decoded = jsonDecode(res.body);
+    if (res.statusCode >= 200 && res.statusCode < 300 && decoded is Map) {
+      final map = Map<String, dynamic>.from(decoded);
+      AppConfig.updateCatalogFromBackend(map);
+      await SecureStorageService.saveCachedCatalog(map);
+      return;
+    }
+    final msg = decoded is Map
+        ? (decoded['message'] ?? 'Failed to update configuration').toString()
+        : 'Failed to update configuration';
+    throw Exception(msg);
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchAdminHistory(
+    String baseUrl,
+  ) async {
+    final res = await http
+        .get(_endpoint(baseUrl, '/admin/history'), headers: _headers())
+        .timeout(_timeout);
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    }
+    throw Exception('Failed to load admin history (HTTP ${res.statusCode})');
   }
 
   static Future<InvoiceRecord> createInvoice(

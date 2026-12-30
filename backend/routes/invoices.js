@@ -2,24 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Invoice = require('../models/Invoice');
 const ewayService = require('../services/ewayService');
-
-const DEFAULT_PRODUCT_CATALOG = {
-  productTypes: {
-    POWDER: { label: 'Dolomite Powder', cgst: 2.5, sgst: 2.5, defaultHsn: '2507', tariffCode: 'EB-MN-2507' },
-    BRICKS: { label: 'Bricks', cgst: 9.0, sgst: 9.0, defaultHsn: '6815', tariffCode: 'EB-BR-6815' }
-  },
-  productVarieties: {
-    POWDER: [
-      { name: 'Dolomite 80 Mesh', hsn: '2507', defaultRate: '1850', unit: 'TON' },
-      { name: 'Dolomite 100 Mesh', hsn: '2507', defaultRate: '2100', unit: 'TON' },
-      { name: 'Dolomite 120 Mesh', hsn: '2507', defaultRate: '2400', unit: 'TON' }
-    ],
-    BRICKS: [
-      { name: '1 Feet Brick', hsn: '6815', defaultRate: '10', unit: 'NOS' },
-      { name: '4/5 Feet Brick', hsn: '6815', defaultRate: '15', unit: 'NOS' }
-    ]
-  }
-};
+const { getOrCreateSettings } = require('../services/catalogService');
 
 async function resolveUniqueInvoiceNo(requestedNo, isEway) {
   const prefix = isEway ? 'EWB-' : 'NB-';
@@ -38,9 +21,19 @@ async function resolveUniqueInvoiceNo(requestedNo, isEway) {
   return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
 }
 
-// Product catalog endpoint for mobile clients
-router.get('/products', (req, res) => {
-  res.json(DEFAULT_PRODUCT_CATALOG);
+// Product catalog & company config endpoint for mobile clients
+router.get('/products', async (req, res) => {
+  try {
+    const settings = await getOrCreateSettings();
+    res.json({
+      productTypes: settings.productTypes,
+      productVarieties: settings.productVarieties,
+      companyInfo: settings.companyInfo,
+      updatedAt: settings.updatedAt
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
 });
 
 // Test Sandbox and Government EWB Connection

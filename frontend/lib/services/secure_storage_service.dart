@@ -12,6 +12,7 @@ class SecureStorageService {
 
   static const String _keyServerUrl = 'EWAY_SECURE_SERVER_URL';
   static const String _keyInvoicesCache = 'EWAY_SECURE_INVOICES_CACHE';
+  static const String _keyCatalogCache = 'EWAY_SECURE_CATALOG_CACHE';
 
   /// Validates that remote URLs use HTTPS, allowing HTTP only for local/LAN hosts.
   static bool isAllowedServerUrl(String rawUrl) {
@@ -71,6 +72,28 @@ class SecureStorageService {
     try {
       final encoded = jsonEncode(invoices.map((e) => e.toCacheJson()).toList());
       await _storage.write(key: _keyInvoicesCache, value: encoded);
+    } catch (_) {
+      // Ignore storage write errors
+    }
+  }
+
+  static Future<Map<String, dynamic>?> getCachedCatalog() async {
+    try {
+      final raw = await _storage.read(key: _keyCatalogCache);
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {
+      // Ignore corrupted cache
+    }
+    return null;
+  }
+
+  static Future<void> saveCachedCatalog(Map<String, dynamic> catalog) async {
+    try {
+      await _storage.write(key: _keyCatalogCache, value: jsonEncode(catalog));
     } catch (_) {
       // Ignore storage write errors
     }

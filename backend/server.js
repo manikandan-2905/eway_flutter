@@ -5,6 +5,7 @@ require('dotenv').config();
 
 const { requireApiKey } = require('./middleware/auth');
 const invoiceRoutes = require('./routes/invoices');
+const adminRoutes = require('./routes/admin');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -20,6 +21,12 @@ app.use(
     origin: (origin, callback) => {
       if (!origin) return callback(null, true); // mobile/native clients
       if (allowedOrigins.includes(origin)) return callback(null, true);
+      if (
+        process.env.NODE_ENV !== 'production' &&
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+      ) {
+        return callback(null, true);
+      }
       return callback(new Error('Not allowed by CORS'));
     }
   })
@@ -40,9 +47,11 @@ app.get('/', (req, res) => {
   res.json({ status: 'ok', message: 'EwayBill API is running' });
 });
 
-// Protected invoice routes
+// Protected invoice & admin routes
 app.use('/api/invoices', requireApiKey, invoiceRoutes);
 app.use('/invoices', requireApiKey, invoiceRoutes);
+app.use('/api/admin', requireApiKey, adminRoutes);
+app.use('/admin', requireApiKey, adminRoutes);
 
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
